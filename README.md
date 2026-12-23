@@ -2,8 +2,6 @@ Codex용 OpenCode Go API 호출기
 
 ## 실행
 
-실행 파일 하나를 원하는 폴더에 저장. Windows 기준:
-
 ```sh
 runner -init           # config.ini, skill 생성
 runner -install-skill  # 초기화 + Codex 전역 등록 (이동 후 재실행)
