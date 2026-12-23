@@ -2,12 +2,12 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	_ "embed"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 //go:embed config.example.ini
@@ -15,19 +15,6 @@ var configTemplate []byte
 
 //go:embed skill/SKILL.md
 var skillTemplate []byte
-
-func runnerRoot(exe string) string {
-	dir := filepath.Dir(exe)
-	// Preserve the source checkout layout. A standalone binary owns its directory.
-	if strings.EqualFold(filepath.Base(dir), "dist") {
-		parent := filepath.Dir(dir)
-		mod, err := os.ReadFile(filepath.Join(parent, "go.mod"))
-		if err == nil && strings.TrimSpace(strings.SplitN(string(mod), "\n", 2)[0]) == "module opencode-go-runner" {
-			return parent
-		}
-	}
-	return dir
-}
 
 func createLocal(path string, data []byte, keep bool) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
@@ -49,6 +36,10 @@ func createLocal(path string, data []byte, keep bool) error {
 		if bytes.Equal(old, data) {
 			return nil
 		}
+		// Upgrade the unedited legacy template only. Preserve custom skill instructions.
+		if filepath.Base(path) == "runner.name" || (filepath.Base(path) == "SKILL.md" && fmt.Sprintf("%x", sha256.Sum256(old)) == "63519fc21dfb34fe0a2e9b744d9ae934c74bc93ee8fb2366df734bd14254cb4e") {
+			return replaceGenerated(path, data)
+		}
 		return fmt.Errorf("existing file differs, move it aside before initializing: %s", path)
 	}
 	if err != nil {
@@ -63,7 +54,7 @@ func createLocal(path string, data []byte, keep bool) error {
 }
 
 func initialize(exe string) (string, error) {
-	root := runnerRoot(exe)
+	root := filepath.Dir(exe)
 	skill := filepath.Join(root, "skill")
 	if err := createLocal(filepath.Join(root, "config.ini"), configTemplate, true); err != nil {
 		return "", err
@@ -81,10 +72,8 @@ func initialize(exe string) (string, error) {
 	if err := createLocal(filepath.Join(skill, "SKILL.md"), skillTemplate, false); err != nil {
 		return "", err
 	}
-	if root == filepath.Dir(exe) {
-		if err := createLocal(filepath.Join(skill, "runner.name"), []byte(filepath.Base(exe)), false); err != nil {
-			return "", err
-		}
+	if err := createLocal(filepath.Join(skill, "runner.name"), []byte(filepath.Base(exe)), false); err != nil {
+		return "", err
 	}
 	return skill, nil
 }
@@ -128,4 +117,21 @@ func registerSkill(skill string) error {
 		return err
 	}
 	return linkSkill(skill, link)
+}
+
+func replaceGenerated(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".runner-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), path)
 }

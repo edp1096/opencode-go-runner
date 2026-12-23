@@ -218,7 +218,7 @@ func run() error {
 		fmt.Println("Local files:", filepath.Dir(skill))
 		return nil
 	}
-	root := runnerRoot(exe)
+	root := filepath.Dir(exe)
 	dir := filepath.Join(root, ".slots")
 	path := filepath.Join(root, "config.ini")
 	if *models {
