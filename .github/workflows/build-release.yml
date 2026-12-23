@@ -118,5 +118,5 @@ jobs:
         run: |
           sha256sum *.zip *.tar.gz > SHA256SUMS.txt
           gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "OpenCode Go Runner $VERSION" --generate-notes \
+            --title "$VERSION" --generate-notes \
             *.zip *.tar.gz SHA256SUMS.txt
