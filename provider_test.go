@@ -36,13 +36,17 @@ func TestMixedProviders(t *testing.T) {
 		}
 		auth := r.Header.Get("Authorization")
 		sid := r.Header.Get("CommandCode-Session-Id")
+		openID := r.Header.Get("x-opencode-session")
+		if !strings.HasPrefix(r.UserAgent(), "opencode-go-runner/") {
+			t.Error("missing runner user agent")
+		}
 		switch r.URL.Path {
 		case "/opencode":
-			if auth != "Bearer first" || body.Model != "one" || sid != "" {
+			if auth != "Bearer first" || body.Model != "one" || sid != "" || openID == "" {
 				t.Error("wrong OpenCode request")
 			}
 		case "/commandcode":
-			if auth != "Bearer second" || body.Model != "two" || sid == "" {
+			if auth != "Bearer second" || body.Model != "two" || sid == "" || openID != "" {
 				t.Error("wrong Command Code request")
 			}
 		default:
@@ -94,5 +98,44 @@ func TestCommandModels(t *testing.T) {
 	var out strings.Builder
 	if err := listModels(&out, s.URL, commandCode); err != nil || !strings.Contains(out.String(), "ok") || strings.Contains(out.String(), "omit") {
 		t.Fatal(err, out.String())
+	}
+}
+
+func TestOpenCodeSession(t *testing.T) {
+	ids := make(chan string, 3)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		ids <- req.Header.Get("x-opencode-session")
+		if req.Header.Get("x-opencode-session") == "" {
+			http.Error(w, "missing x-opencode-session", 400)
+			return
+		}
+		io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
+	}))
+	defer s.Close()
+	r := runner{t.TempDir(), "thread", map[string]profile{openCode: {key: "dummy", url: s.URL}}, s.Client(), testLimits}
+	for _, id := range []string{"review", "review", "test"} {
+		_, err := r.call(t.Context(), job{Provider: openCode, ID: id, Model: "deepseek-v4.1-flash", Messages: []message{{"user", "test"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, b, c := <-ids, <-ids, <-ids
+	if a == "" || a != b || a == c {
+		t.Fatal("unstable or shared conversation identifier")
+	}
+}
+
+func TestProviderError(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{`{"error":{"message":"missing x-opencode-session SECRET"}}`, "session header"},
+		{`{"error":{"code":"session_id_required","message":"SECRET"}}`, "session header"},
+		{"privacy settings SECRET", "allowed regions"},
+		{"SECRET", "HTTP 400"},
+	} {
+		res := &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader(tc.body))}
+		err := providerError(openCode, res).Error()
+		if !strings.Contains(err, tc.want) || strings.Contains(err, "SECRET") {
+			t.Fatal(err)
+		}
 	}
 }

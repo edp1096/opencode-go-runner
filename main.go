@@ -68,20 +68,23 @@ func (r runner) call(ctx context.Context, j job) (string, error) {
 	}
 	req.Header.Set("Authorization", "Bearer "+p.key)
 	req.Header.Set("Content-Type", "application/json")
-	if j.Provider == commandCode {
-		id := r.session
-		if id == "standalone" {
-			id = rand.Text()
-		}
-		req.Header.Set("CommandCode-Session-Id", fmt.Sprintf("%x", sha256.Sum256([]byte(id+"\x00"+j.ID))))
+	req.Header.Set("User-Agent", "opencode-go-runner/1.0")
+	id := r.session
+	if id == "standalone" || id == "" {
+		id = rand.Text()
 	}
+	header := "x-opencode-session"
+	if j.Provider == commandCode {
+		header = "CommandCode-Session-Id"
+	}
+	req.Header.Set(header, fmt.Sprintf("%x", sha256.Sum256([]byte(id+"\x00"+j.ID))))
 	resp, err := r.client.Do(req)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("%s HTTP %d", j.Provider, resp.StatusCode)
+		return "", providerError(j.Provider, resp)
 	}
 	var reply struct {
 		Choices []struct {
