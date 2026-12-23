@@ -6,6 +6,11 @@ on:
     tags: ['v*.*.*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to release (vX.Y.Z). Leave empty for a build only.
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -22,7 +27,8 @@ jobs:
           - os: ubuntu-latest
             target: linux-amd64
             binary: runner-linux-amd64
-          - os: macos-15
+          # Keep native macOS tests on PRs. Push and release builds use cross-compilation.
+          - os: ${{ github.event_name == 'pull_request' && 'macos-15' || 'ubuntu-latest' }}
             target: darwin-arm64
             binary: runner-darwin-arm64
     runs-on: ${{ matrix.os }}
@@ -35,13 +41,20 @@ jobs:
       BINARY: ${{ matrix.binary }}
       CGO_ENABLED: '0'
     steps:
+      - name: Validate requested release tag
+        if: inputs.tag != ''
+        env:
+          TAG: ${{ inputs.tag }}
+        run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
           persist-credentials: false
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - name: Test and build
+      - name: Test and build on the target OS
+        if: matrix.target != 'darwin-arm64' || runner.os == 'macOS'
         run: |
           test "$(go env GOOS)-$(go env GOARCH)" = "$TARGET"
           go vet ./...
@@ -53,6 +66,18 @@ jobs:
           "$RUNNER_TEMP/portable test/$BINARY" -install-skill
           "$RUNNER_TEMP/portable test/$BINARY" -check
           test -s "$CODEX_HOME/skills/opencode-go-runner/SKILL.md"
+      - name: Cross-compile macOS ARM64 release
+        if: matrix.target == 'darwin-arm64' && runner.os == 'Linux'
+        env:
+          GOOS: darwin
+          GOARCH: arm64
+        run: |
+          go vet ./...
+          go test -c -o "$RUNNER_TEMP/runner-darwin.test" .
+          go build -trimpath -ldflags="-s -w" -o "package/$BINARY" .
+          go version -m "package/$BINARY" > "$RUNNER_TEMP/build-info"
+          grep -Fxq $'\tbuild\tGOOS=darwin' "$RUNNER_TEMP/build-info"
+          grep -Fxq $'\tbuild\tGOARCH=arm64' "$RUNNER_TEMP/build-info"
       - name: Package
         working-directory: package
         run: |
@@ -70,14 +95,14 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
     env:
-      VERSION: ${{ github.ref_name }}
+      VERSION: ${{ inputs.tag || github.ref_name }}
     steps:
       - name: Validate version
         run: '[[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
