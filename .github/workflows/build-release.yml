@@ -1,0 +1,97 @@
+name: Build and release
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*.*.*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows-amd64
+            binary: runner.exe
+          - os: ubuntu-latest
+            target: linux-amd64
+            binary: runner-linux-amd64
+          - os: macos-15
+            target: darwin-arm64
+            binary: runner-darwin-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      BINARY: ${{ matrix.binary }}
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Test and build
+        run: |
+          test "$(go env GOOS)-$(go env GOARCH)" = "$TARGET"
+          go vet ./...
+          go test -timeout 2m ./...
+          go build -trimpath -ldflags="-s -w" -o "package/$BINARY" .
+          mkdir "$RUNNER_TEMP/portable test"
+          cp "package/$BINARY" "$RUNNER_TEMP/portable test/$BINARY"
+          export CODEX_HOME="$RUNNER_TEMP/test codex"
+          "$RUNNER_TEMP/portable test/$BINARY" -install-skill
+          "$RUNNER_TEMP/portable test/$BINARY" -check
+          test -s "$CODEX_HOME/skills/opencode-go-runner/SKILL.md"
+      - name: Package
+        working-directory: package
+        run: |
+          cp ../README.md .
+          mkdir ../release
+          if [[ "$TARGET" == windows-* ]]; then
+            "$SYSTEMROOT/System32/tar.exe" -a -cf "../release/opencode-go-runner-$TARGET.zip" "$BINARY" README.md
+          else
+            tar -czf "../release/opencode-go-runner-$TARGET.tar.gz" "$BINARY" README.md
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: opencode-go-runner-${{ matrix.target }}
+          path: release/*
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ github.ref_name }}
+    steps:
+      - name: Validate version
+        run: '[[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: opencode-go-runner-*
+          merge-multiple: true
+          path: release
+      - name: Publish release
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum *.zip *.tar.gz > SHA256SUMS.txt
+          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "OpenCode Go Runner $VERSION" --generate-notes \
+            *.zip *.tar.gz SHA256SUMS.txt

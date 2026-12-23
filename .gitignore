@@ -1,0 +1,7 @@
+/config.ini
+/api-key.txt
+/.slots/
+/runner
+/runner.exe
+/dist/
+*.test

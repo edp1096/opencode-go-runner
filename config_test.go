@@ -1,0 +1,61 @@
+package main
+
+import (
+	"context"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestConfig(t *testing.T) {
+	path := t.TempDir() + "/config.ini"
+	data := "\uFEFF[api]\r\n; comment\nkey = fake=secret#1\nmodel = test\ntimeout_seconds = 21\n[workers]\nmax_global = 3\nmax_per_session = 2\n"
+	write := func(s string) {
+		if err := os.WriteFile(path, []byte(s), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(data)
+	cfg, err := loadConfig(path)
+	if err != nil || cfg.profiles[openCode].key != "fake=secret#1" || cfg.profiles[openCode].model != "test" || cfg.timeout != 21*time.Second || cfg.limits != (limits{3, 2}) {
+		t.Fatal("settings not loaded", err)
+	}
+	dir := t.TempDir()
+	for i, group := range []string{"a", "a", "a"} {
+		ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+		release, err := cfg.acquire(ctx, dir, group)
+		cancel()
+		if release != nil {
+			defer release()
+		}
+		if i == 2 {
+			if err != context.DeadlineExceeded {
+				t.Fatal("session limit")
+			}
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	unlock, err := cfg.acquire(t.Context(), dir, "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancel()
+	if release, err := cfg.acquire(ctx, dir, "c"); err != context.DeadlineExceeded {
+		if release != nil {
+			release()
+		}
+		t.Fatal("global limit")
+	}
+	for _, s := range []string{data + "max_global=4", data + "bad=secret", strings.Replace(data, "= 2\n", "= 4\n", 1), strings.Replace(data, "= 21", "= 0", 1)} {
+		write(s)
+		if _, err := loadConfig(path); err == nil || strings.Contains(err.Error(), "secret") {
+			t.Fatal("expected safe error")
+		}
+	}
+}
