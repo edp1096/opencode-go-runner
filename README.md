@@ -5,7 +5,9 @@ Codex용 OpenCode Go API 호출기
 ```sh
 runner -init           # config.ini, skill 생성
 runner -install-skill  # 초기화 + Codex 전역 등록 (이동 후 재실행)
-runner -models         # 모델 목록
+runner -models         # 기본 업체 모델 목록
+runner -provider opencode -models     # OpenCode Go 모델 목록
+runner -provider commandcode -models  # Command Code 모델 목록
 runner -check          # 설정 확인
 ```
 
