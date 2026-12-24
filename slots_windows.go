@@ -1,39 +1,49 @@
 package main
 
 import (
-	"golang.org/x/sys/windows"
-	"os"
-	"path/filepath"
+	"crypto/sha256"
+	"encoding/hex"
 	"strconv"
+	"strings"
+
+	"golang.org/x/sys/windows"
 )
 
-// Windows permits locking beyond EOF. Reserve offsets 0..65535 for global slots
-// and a separate block of 65536 offsets per session. No file data is written.
-func trySlot(dir, group string, n int) (*os.File, error) {
-	var base uint64
-	if group != "global" {
-		hash, err := strconv.ParseUint(group[:11], 16, 64)
+type winSlot struct {
+	handle windows.Handle
+}
+
+func (s *winSlot) Close() error {
+	if s == nil || s.handle == 0 {
+		return nil
+	}
+	h := s.handle
+	s.handle = 0
+	return windows.CloseHandle(h)
+}
+
+// trySlot claims a per-slot named kernel event in the Local namespace so
+// isolation works without touching disk. Events are destroyed when the last
+// handle closes (process crash included), so slot ownership is automatically
+// released. Slot 0..n-1 is tried; nil,nil means all slots are busy.
+func trySlot(dir, group string, n int) (*winSlot, error) {
+	sum := sha256.Sum256([]byte(strings.ToLower(dir)))
+	dirHash := hex.EncodeToString(sum[:])
+	for i := range n {
+		namePtr, err := windows.UTF16PtrFromString(
+			"Local\\go-runner-" + dirHash + "-" + group + "-" + strconv.Itoa(i))
 		if err != nil {
 			return nil, err
 		}
-		base = (hash | 1<<44) << 16
-	}
-	f, err := os.OpenFile(filepath.Join(dir, "runner.lock"), os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
-	for i := range n {
-		off := base + uint64(i)
-		ov := windows.Overlapped{Offset: uint32(off), OffsetHigh: uint32(off >> 32)}
-		err = windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ov)
-		if err == nil {
-			return f, nil
-		}
-		if err != windows.ERROR_LOCK_VIOLATION {
-			f.Close()
+		h, err := windows.CreateEvent(nil, 0, 0, namePtr)
+		if err != nil {
+			if err == windows.ERROR_ALREADY_EXISTS {
+				windows.CloseHandle(h)
+				continue
+			}
 			return nil, err
 		}
+		return &winSlot{handle: h}, nil
 	}
-	f.Close()
 	return nil, nil
 }

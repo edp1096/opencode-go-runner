@@ -5,13 +5,16 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
+	"runtime"
 	"time"
 )
 
 func (l limits) acquire(ctx context.Context, dir, session string) (func(), error) {
 	group := fmt.Sprintf("%x", sha256.Sum256([]byte(session)))
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, err
+	if runtime.GOOS != "windows" {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return nil, err
+		}
 	}
 	for ctx.Err() == nil {
 		s, err := trySlot(dir, group, l.session)
