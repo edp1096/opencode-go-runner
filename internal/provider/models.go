@@ -1,4 +1,4 @@
-package main
+package provider
 
 import (
 	"encoding/json"
@@ -11,13 +11,15 @@ import (
 	"sort"
 	"text/tabwriter"
 	"time"
+
+	"opencode-go-runner/internal/config"
 )
 
 const modelsURL = "https://opencode.ai/inference/go/v1/models"
 
-func showModels(provider string) error {
+func ShowModels(provider string) error {
 	url := modelsURL
-	if provider == commandCode {
+	if provider == config.CommandCode {
 		url = "https://api.commandcode.ai/provider/v1/models"
 	}
 	return listModels(os.Stdout, url, provider)
@@ -49,7 +51,7 @@ func listModels(out io.Writer, url, provider string) error {
 	count := 0
 	for _, m := range catalog.Data {
 		compatible := m.Type == "chat"
-		if provider == commandCode {
+		if provider == config.CommandCode {
 			compatible = slices.Contains(m.Endpoints, "/chat/completions")
 		}
 		if !compatible || m.ID == "" {

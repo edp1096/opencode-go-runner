@@ -1,6 +1,6 @@
 //go:build windows
 
-package main
+package slots
 
 import (
 	"context"
@@ -21,7 +21,7 @@ func TestWindowsNamedKernelSlots(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	lim := limits{global: 72, session: 24}
+	lim := Limits{Global: 72, Session: 24}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
@@ -30,7 +30,7 @@ func TestWindowsNamedKernelSlots(t *testing.T) {
 		results := make(chan acquiredSlot, 24)
 		for i := 0; i < 24; i++ {
 			go func() {
-				rel, err := lim.acquire(ctx, dir, "per-session")
+				rel, err := lim.Acquire(ctx, dir, "per-session")
 				results <- acquiredSlot{rel, err}
 			}()
 		}
@@ -44,7 +44,7 @@ func TestWindowsNamedKernelSlots(t *testing.T) {
 		}
 		short, stop := context.WithTimeout(ctx, 200*time.Millisecond)
 		defer stop()
-		if rel, err := lim.acquire(short, dir, "per-session"); err != context.DeadlineExceeded {
+		if rel, err := lim.Acquire(short, dir, "per-session"); err != context.DeadlineExceeded {
 			if rel != nil {
 				rel()
 			}
@@ -61,7 +61,7 @@ func TestWindowsNamedKernelSlots(t *testing.T) {
 		for _, session := range []string{"A", "B", "C"} {
 			for i := 0; i < 24; i++ {
 				go func(s string) {
-					rel, err := lim.acquire(ctx, dir, s)
+					rel, err := lim.Acquire(ctx, dir, s)
 					results <- acquiredSlot{rel, err}
 				}(session)
 			}
@@ -76,7 +76,7 @@ func TestWindowsNamedKernelSlots(t *testing.T) {
 		}
 		short, stop := context.WithTimeout(ctx, 200*time.Millisecond)
 		defer stop()
-		if rel, err := lim.acquire(short, dir, "D"); err != context.DeadlineExceeded {
+		if rel, err := lim.Acquire(short, dir, "D"); err != context.DeadlineExceeded {
 			if rel != nil {
 				rel()
 			}

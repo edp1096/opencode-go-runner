@@ -1,4 +1,4 @@
-package main
+package slots
 
 import (
 	"crypto/sha256"
@@ -22,11 +22,11 @@ func (s *winSlot) Close() error {
 	return windows.CloseHandle(h)
 }
 
-// trySlot claims a per-slot named kernel event in the Local namespace so
+// TrySlot claims a per-slot named kernel event in the Local namespace so
 // isolation works without touching disk. Events are destroyed when the last
 // handle closes (process crash included), so slot ownership is automatically
 // released. Slot 0..n-1 is tried; nil,nil means all slots are busy.
-func trySlot(dir, group string, n int) (*winSlot, error) {
+func TrySlot(dir, group string, n int) (*winSlot, error) {
 	sum := sha256.Sum256([]byte(strings.ToLower(dir)))
 	dirHash := hex.EncodeToString(sum[:])
 	for i := range n {

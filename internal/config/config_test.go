@@ -1,4 +1,4 @@
-package main
+package config
 
 import (
 	"context"
@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"opencode-go-runner/internal/slots"
 )
 
 func TestConfig(t *testing.T) {
@@ -17,14 +19,14 @@ func TestConfig(t *testing.T) {
 		}
 	}
 	write(data)
-	cfg, err := loadConfig(path)
-	if err != nil || cfg.profiles[openCode].key != "fake=secret#1" || cfg.profiles[openCode].model != "test" || cfg.timeout != 21*time.Second || cfg.limits != (limits{3, 2}) {
+	cfg, err := Load(path)
+	if err != nil || cfg.Profiles[OpenCode].Key != "fake=secret#1" || cfg.Profiles[OpenCode].Model != "test" || cfg.Timeout != 21*time.Second || cfg.Limits != (slots.Limits{Global: 3, Session: 2}) {
 		t.Fatal("settings not loaded", err)
 	}
 	dir := t.TempDir()
 	for i, group := range []string{"a", "a", "a"} {
 		ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
-		release, err := cfg.acquire(ctx, dir, group)
+		release, err := cfg.Acquire(ctx, dir, group)
 		cancel()
 		if release != nil {
 			defer release()
@@ -39,14 +41,14 @@ func TestConfig(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	unlock, err := cfg.acquire(t.Context(), dir, "b")
+	unlock, err := cfg.Acquire(t.Context(), dir, "b")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer unlock()
 	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
 	defer cancel()
-	if release, err := cfg.acquire(ctx, dir, "c"); err != context.DeadlineExceeded {
+	if release, err := cfg.Acquire(ctx, dir, "c"); err != context.DeadlineExceeded {
 		if release != nil {
 			release()
 		}
@@ -54,7 +56,7 @@ func TestConfig(t *testing.T) {
 	}
 	for _, s := range []string{data + "max_global=4", data + "bad=secret", strings.Replace(data, "= 2\n", "= 4\n", 1), strings.Replace(data, "= 21", "= 0", 1)} {
 		write(s)
-		if _, err := loadConfig(path); err == nil || strings.Contains(err.Error(), "secret") {
+		if _, err := Load(path); err == nil || strings.Contains(err.Error(), "secret") {
 			t.Fatal("expected safe error")
 		}
 	}

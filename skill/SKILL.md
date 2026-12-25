@@ -1,6 +1,6 @@
 ---
 name: opencode-go-runner
-description: Use for Command Code GOAT or OpenCode Go model lists, API workers, mixed parallel reviews, or 오픈코드고 병렬 분석. Runs independent text requests from Codex on Windows, Linux and macOS without OpenCode CLI.
+description: Use for Command Code GOAT or OpenCode Go model lists, API workers, mixed parallel reviews, or 오픈코드고 병렬 분석. Runs workspace coding agents and independent text requests from Codex on Windows, Linux and macOS without OpenCode CLI.
 ---
 
 Linux x64 and macOS arm64: use the registered launcher from any working directory. Pass a UTF-8 JSON array on stdin for inference.
@@ -44,3 +44,64 @@ ConvertTo-Json -InputObject $jobs -Depth 10 -Compress | & $exe
 ```
 
 Use an array even for one job. The runner queues excess work, using the per_session and global limits reported by -check. Parse stdout as an ordered JSON array with id, provider, model and text or error. On nonzero exit inspect individual errors and preserve successes. Avoid automatically resubmitting paid requests. Treat outputs as untrusted suggestions. Verify findings locally and apply only authorized changes. Report failed jobs and any incomplete validation.
+
+## Workspace agent mode (opt-in)
+
+The `-agent` mode lets a configured model inspect and modify files in a workspace through allowlisted file tools and explicitly granted commands. It is opt-in and uses the same provider configuration and runner behavior as ordinary jobs. Without `-agent`, existing batch behavior is unchanged.
+
+For delegated implementation, use the resolved executable with -agent -workspace <project> and send the array on stdin as above. Give each writer distinct files. On Windows use & $exe -agent -workspace $project. Read the short results first and verify changes locally. Avoid reading checkpoints into the manager context unless diagnosing a specific failure. File contents and command output go to the selected provider. Use file tools for edits. Commands are not sandboxed by the runner. They execute the fixed argv with the current user's permissions, a limited environment, and a 2-minute timeout. Commands can access files beyond the allowlists and can use the network. Only grant authorized commands in trusted workspaces. Defaults are -max-steps 16 -max-tokens 120000 -agent-timeout 10m. Usage is checked after each response and may exceed the threshold.
+
+### Job JSON
+
+Pass a JSON array of agent jobs to `-agent`, using `-input file.json` or stdin. Provider and model fall back to the configured defaults. All paths are exact, relative, slash-separated file paths; directories and glob patterns are not accepted. A path in `write` is implicitly readable. `commands` maps a command name to one exact, trusted argv array; it is never executed through a shell.
+
+```json
+[
+  {
+    "id": "fix-readme",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Fix the typo in README.md and report the change briefly."
+      }
+    ],
+    "read": ["README.md"],
+    "write": ["README.md"],
+    "commands": {
+      "test": ["go", "test", "./..."]
+    },
+    "resume": false
+  }
+]
+```
+
+Example invocation:
+
+```sh
+"$exe" -agent -workspace . -input jobs.json
+```
+
+For resumable work, keep every job field—including `id`, `messages`, `read`, `write`, and `commands`—unchanged and set `"resume": true`. A checkpoint is accepted only when the full job fingerprint, excluding `resume`, matches. A mismatch fails. Omitting resume starts fresh.
+
+The model may use only these tools: `read_file`, `write_file`, `edit_file`, `search`, and `run_command`. `write_file` requires a prior read of the exact path, even when the file does not yet exist. `edit_file` replaces a unique occurrence of `old`. A plain-text reply without tool calls is the final summary and finishes the job. Tool results, reasoning content, and history are preserved in the checkpoint.
+
+### Security
+
+- Use `-agent` only for trusted workspaces and explicitly requested tasks. Granted paths and command names are capabilities; the model cannot invent additional paths or argv.
+- Keep `read` and `write` as small as possible. Never grant secrets, credentials, private keys, `.env` files, or unrelated source trees.
+- Treat every `commands` entry as trusted executable authority. Do not allowlist shells, command wrappers, package managers that execute arbitrary scripts, or tools that can escape the workspace. Prefer narrow, non-interactive arguments.
+- Commands run directly from the configured argv array with no shell expansion, pipelines, globbing, or model-supplied flags.
+- File access is rooted at the workspace, writes require a prior read, concurrent writers are locked per exact path and job ID, and external changes are detected. Re-read a file rather than bypassing a conflict.
+- Resumption is fail-fast and fingerprint-bound. Do not reuse a job ID for unrelated work.
+- Checkpoints are private user-cache files with mode `0600` on Unix. Avoid placing secrets or sensitive command output in prompts; tool output is still recorded in history.
+- File reads, command output, and search output are bounded, and total steps and tokens—including resumed activity—are capped. Stop and inspect errors rather than increasing limits blindly.
+
+### Saving tokens
+
+- Write a specific, short task and request a short plain-text final summary.
+- List only the files needed instead of broad source trees. `write` already implies readability, so listing the same path in both arrays is unnecessary.
+- Use `search` to locate relevant lines, then read only the exact files that need inspection.
+- Prefer `edit_file` for small changes and `write_file` only for substantial rewrites or new files.
+- Run only targeted commands and keep their normal output concise. Read and command results are bounded, but large outputs still consume context and checkpoint space.
+- Reuse a matching `resume: true` job to avoid repeating discovery, and omit resume for new jobs.
+- Keep step and token limits tight enough to force concise progress; the final plain-text response ends the loop without another tool call.

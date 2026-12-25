@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"opencode-go-runner/internal/config"
 )
 
 func TestPortable(t *testing.T) {
@@ -25,7 +27,7 @@ func TestPortable(t *testing.T) {
 			t.Fatal("local init registered globally")
 		}
 		path := filepath.Join(dir, "config.ini")
-		if _, err := loadConfig(path); err != nil {
+		if _, err := config.Load(path); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(path, []byte("preserve"), 0600); err != nil {

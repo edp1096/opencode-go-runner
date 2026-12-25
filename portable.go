@@ -16,6 +16,22 @@ var configTemplate []byte
 //go:embed skill/SKILL.md
 var skillTemplate []byte
 
+func isLegacyTemplate(path string, data []byte) bool {
+	switch filepath.Base(path) {
+	case "runner.name":
+		return true
+	case "SKILL.md":
+		switch fmt.Sprintf("%x", sha256.Sum256(data)) {
+		case "6f1e07bcf7e122a20cf575ed8c8f408b5782df509c28abcecb9e42350c3f4d0a",
+			"63519fc21dfb34fe0a2e9b744d9ae934c74bc93ee8fb2366df734bd14254cb4e",
+			"9f498dbb84837737deefc585f3e3a488cb1acc3e66163db9358d05746be6f3c4",
+			"e458d6e6e982bdaca2b478b2c87ea96bd0d868d28136a6f3c26980b99656f3d5":
+			return true
+		}
+	}
+	return false
+}
+
 func createLocal(path string, data []byte, keep bool) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if errors.Is(err, os.ErrExist) {
@@ -37,7 +53,7 @@ func createLocal(path string, data []byte, keep bool) error {
 			return nil
 		}
 		// Upgrade the unedited legacy template only. Preserve custom skill instructions.
-		if filepath.Base(path) == "runner.name" || (filepath.Base(path) == "SKILL.md" && fmt.Sprintf("%x", sha256.Sum256(old)) == "63519fc21dfb34fe0a2e9b744d9ae934c74bc93ee8fb2366df734bd14254cb4e") {
+		if isLegacyTemplate(path, old) {
 			return replaceGenerated(path, data)
 		}
 		return fmt.Errorf("existing file differs, move it aside before initializing: %s", path)

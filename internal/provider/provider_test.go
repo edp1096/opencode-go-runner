@@ -1,4 +1,4 @@
-package main
+package provider
 
 import (
 	"context"
@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"opencode-go-runner/internal/config"
 )
 
 func TestMixedProviders(t *testing.T) {
@@ -19,18 +21,18 @@ func TestMixedProviders(t *testing.T) {
 	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := loadConfig(path)
+	cfg, err := config.Load(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	jobs, err := readJobs(strings.NewReader(`[{"id":"a","messages":[{"role":"user","content":"test"}]},{"id":"b","provider":"opencode","messages":[{"role":"user","content":"test"}]}]`), cfg)
+	jobs, err := ReadJobs(strings.NewReader(`[{"id":"a","messages":[{"role":"user","content":"test"}]},{"id":"b","provider":"opencode","messages":[{"role":"user","content":"test"}]}]`), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	bothArrived := make(chan struct{})
 	arrived := make(chan bool, 2)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body job
+		var body Job
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
@@ -63,11 +65,11 @@ func TestMixedProviders(t *testing.T) {
 		io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
 	}))
 	defer server.Close()
-	for name, p := range cfg.profiles {
-		p.url = server.URL + "/" + name
-		cfg.profiles[name] = p
+	for name, p := range cfg.Profiles {
+		p.URL = server.URL + "/" + name
+		cfg.Profiles[name] = p
 	}
-	r := runner{dir, "test", cfg.profiles, server.Client(), cfg.limits}
+	r := Runner{Dir: dir, Session: "test", Profiles: cfg.Profiles, Client: server.Client(), Limits: cfg.Limits}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	go func() {
@@ -80,11 +82,11 @@ func TestMixedProviders(t *testing.T) {
 		}
 		close(bothArrived)
 	}()
-	out := r.batch(ctx, jobs)
-	if out[0].Provider != commandCode || out[1].Provider != openCode || out[0].Text != "ok" || out[1].Text != "ok" {
+	out := r.Batch(ctx, jobs)
+	if out[0].Provider != config.CommandCode || out[1].Provider != config.OpenCode || out[0].Text != "ok" || out[1].Text != "ok" {
 		t.Fatal(out)
 	}
-	cfg.profiles[commandCode] = profile{model: "two"}
+	cfg.Profiles[config.CommandCode] = config.Profile{Model: "two"}
 	if _, err := r.call(ctx, jobs[0]); err == nil || !strings.Contains(err.Error(), "[commandcode]") {
 		t.Fatal("missing credential handling")
 	}
@@ -96,7 +98,7 @@ func TestCommandModels(t *testing.T) {
 	}))
 	defer s.Close()
 	var out strings.Builder
-	if err := listModels(&out, s.URL, commandCode); err != nil || !strings.Contains(out.String(), "ok") || strings.Contains(out.String(), "omit") {
+	if err := listModels(&out, s.URL, config.CommandCode); err != nil || !strings.Contains(out.String(), "ok") || strings.Contains(out.String(), "omit") {
 		t.Fatal(err, out.String())
 	}
 }
@@ -112,9 +114,9 @@ func TestOpenCodeSession(t *testing.T) {
 		io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
 	}))
 	defer s.Close()
-	r := runner{t.TempDir(), "thread", map[string]profile{openCode: {key: "dummy", url: s.URL}}, s.Client(), testLimits}
+	r := Runner{Dir: t.TempDir(), Session: "thread", Profiles: map[string]config.Profile{config.OpenCode: config.Profile{Key: "dummy", URL: s.URL}}, Client: s.Client(), Limits: testLimits}
 	for _, id := range []string{"review", "review", "test"} {
-		_, err := r.call(t.Context(), job{Provider: openCode, ID: id, Model: "deepseek-v4.1-flash", Messages: []message{{"user", "test"}}})
+		_, err := r.call(t.Context(), Job{Provider: config.OpenCode, ID: id, Model: "deepseek-v4.1-flash", Messages: []Message{{"user", "test"}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -133,7 +135,7 @@ func TestProviderError(t *testing.T) {
 		{"SECRET", "HTTP 400"},
 	} {
 		res := &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader(tc.body))}
-		err := providerError(openCode, res).Error()
+		err := providerError(config.OpenCode, res).Error()
 		if !strings.Contains(err, tc.want) || strings.Contains(err, "SECRET") {
 			t.Fatal(err)
 		}

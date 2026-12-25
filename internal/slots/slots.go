@@ -1,6 +1,6 @@
 //go:build linux || darwin
 
-package main
+package slots
 
 import (
 	"fmt"
@@ -9,7 +9,7 @@ import (
 )
 
 // Keep files in place. The OS releases locks when a process exits.
-func trySlot(dir, group string, n int) (*os.File, error) {
+func TrySlot(dir, group string, n int) (*os.File, error) {
 	for i := range n {
 		f, err := os.OpenFile(filepath.Join(dir, fmt.Sprintf("%s-%d.lock", group, i)), os.O_CREATE|os.O_RDWR, 0600)
 		if err != nil {

@@ -1,6 +1,6 @@
 //go:build windows
 
-package main
+package slots
 
 import (
 	"bytes"
@@ -38,10 +38,10 @@ func slotTestReady(name string) bool {
 
 func TestWindowsNamedSlots(t *testing.T) {
 	if os.Getenv("RUNNER_WIN_SLOT_CHILD") == "1" {
-		lim := limits{global: 72, session: 24}
+		lim := Limits{Global: 72, Session: 24}
 		releases := make([]func(), 0, 24)
 		for range 24 {
-			release, err := lim.acquire(
+			release, err := lim.Acquire(
 				t.Context(),
 				os.Getenv("RUNNER_WIN_SLOT_DIR"),
 				os.Getenv("RUNNER_WIN_SLOT_SESSION"),

@@ -1,4 +1,4 @@
-package main
+package slots
 
 import (
 	"context"
@@ -9,7 +9,9 @@ import (
 	"time"
 )
 
-func (l limits) acquire(ctx context.Context, dir, session string) (func(), error) {
+type Limits struct{ Global, Session int }
+
+func (l Limits) Acquire(ctx context.Context, dir, session string) (func(), error) {
 	group := fmt.Sprintf("%x", sha256.Sum256([]byte(session)))
 	if runtime.GOOS != "windows" {
 		if err := os.MkdirAll(dir, 0700); err != nil {
@@ -17,12 +19,12 @@ func (l limits) acquire(ctx context.Context, dir, session string) (func(), error
 		}
 	}
 	for ctx.Err() == nil {
-		s, err := trySlot(dir, group, l.session)
+		s, err := TrySlot(dir, group, l.Session)
 		if err != nil {
 			return nil, err
 		}
 		if s != nil {
-			g, err := trySlot(dir, "global", l.global)
+			g, err := TrySlot(dir, "global", l.Global)
 			if err == nil && g != nil {
 				return func() { g.Close(); s.Close() }, nil
 			}

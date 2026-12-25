@@ -1,4 +1,4 @@
-package main
+package config
 
 import (
 	"bufio"
@@ -8,28 +8,30 @@ import (
 	"strconv"
 	"strings"
 	"time"
-)
 
-type limits struct{ global, session int }
+	"opencode-go-runner/internal/slots"
+)
 
 const (
-	openCode    = "opencode"
-	commandCode = "commandcode"
+	OpenCode    = "opencode"
+	CommandCode = "commandcode"
 )
 
-type profile struct{ key, model, url string }
-type config struct {
-	provider string
-	profiles map[string]profile
-	timeout  time.Duration
-	limits
+const endpoint = "https://opencode.ai/inference/go/openai/v1/chat/completions"
+
+type Profile struct{ Key, Model, URL string }
+type Config struct {
+	Provider string
+	Profiles map[string]Profile
+	Timeout  time.Duration
+	slots.Limits
 }
 
 // Accept whole-line comments only. Never echo input lines in diagnostics.
-func loadConfig(path string) (config, error) {
-	c := config{provider: openCode, profiles: map[string]profile{
-		openCode:    {url: endpoint},
-		commandCode: {url: "https://api.commandcode.ai/provider/v1/chat/completions"},
+func Load(path string) (Config, error) {
+	c := Config{Provider: OpenCode, Profiles: map[string]Profile{
+		OpenCode:    {URL: endpoint},
+		CommandCode: {URL: "https://api.commandcode.ai/provider/v1/chat/completions"},
 	}}
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -62,55 +64,55 @@ func loadConfig(path string) (config, error) {
 		v = strings.TrimSpace(v)
 		invalid := fmt.Errorf("invalid or duplicate config.ini setting on line %d", line)
 		if !ok || seen[field] {
-			return config{}, invalid
+			return Config{}, invalid
 		}
 		seen[field] = true
 		switch field {
 		case "[api]provider":
-			if _, ok := c.profiles[v]; !ok {
-				return config{}, invalid
+			if _, ok := c.Profiles[v]; !ok {
+				return Config{}, invalid
 			}
-			c.provider = v
+			c.Provider = v
 		case "[opencode]key", "[commandcode]key", "[opencode]model", "[commandcode]model":
 			name := strings.Trim(group, "[]")
-			entry := c.profiles[name]
+			entry := c.Profiles[name]
 			if k == "key" {
 				if strings.IndexFunc(v, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
-					return config{}, invalid
+					return Config{}, invalid
 				}
-				entry.key = v
+				entry.Key = v
 			} else {
-				entry.model = v
+				entry.Model = v
 			}
-			c.profiles[name] = entry
+			c.Profiles[name] = entry
 		case "[api]timeout_seconds":
 			n, e := strconv.Atoi(v)
 			if e != nil || n <= 0 || int64(n) > int64((1<<63-1)/time.Second) {
-				return config{}, invalid
+				return Config{}, invalid
 			}
-			c.timeout = time.Duration(n) * time.Second
+			c.Timeout = time.Duration(n) * time.Second
 		case "[workers]max_global", "[workers]max_per_session":
 			n, e := strconv.Atoi(v)
 			if e != nil || n < 1 || n > 65536 {
-				return config{}, invalid
+				return Config{}, invalid
 			}
 			if field == "[workers]max_global" {
-				c.global = n
+				c.Global = n
 			} else {
-				c.session = n
+				c.Session = n
 			}
 		default:
-			return config{}, invalid
+			return Config{}, invalid
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return config{}, err
+		return Config{}, err
 	}
-	if c.profiles[c.provider].model == "" || c.timeout == 0 {
-		return config{}, errors.New("config.ini requires a default provider model and positive timeout_seconds")
+	if c.Profiles[c.Provider].Model == "" || c.Timeout == 0 {
+		return Config{}, errors.New("config.ini requires a default provider model and positive timeout_seconds")
 	}
-	if c.session < 1 || c.session > c.global {
-		return config{}, errors.New("config.ini requires 1 <= max_per_session <= max_global <= 65536")
+	if c.Session < 1 || c.Session > c.Global {
+		return Config{}, errors.New("config.ini requires 1 <= max_per_session <= max_global <= 65536")
 	}
 	return c, nil
 }

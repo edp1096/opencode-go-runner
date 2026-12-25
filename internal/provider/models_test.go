@@ -1,4 +1,4 @@
-package main
+package provider
 
 import (
 	"io"
@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"opencode-go-runner/internal/config"
 )
 
 func TestModels(t *testing.T) {
@@ -25,7 +27,7 @@ func TestModels(t *testing.T) {
 			io.WriteString(w, tc.body)
 		}))
 		var out strings.Builder
-		err := listModels(&out, s.URL, openCode)
+		err := listModels(&out, s.URL, config.OpenCode)
 		s.Close()
 		if (err == nil) != tc.ok {
 			t.Fatalf("unexpected status: %v", err)
