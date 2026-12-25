@@ -39,6 +39,8 @@ type Runner struct {
 	Profiles     map[string]config.Profile
 	Client       *http.Client
 	Limits       slots.Limits
+	MaxSteps     int
+	MaxTokens    int
 }
 
 func (r Runner) PostChat(ctx context.Context, j Job, body []byte) (*http.Response, error) {
@@ -83,35 +85,7 @@ func (r Runner) call(ctx context.Context, j Job) (string, error) {
 		return "", err
 	}
 	defer release()
-	body, err := json.Marshal(map[string]any{"model": j.Model, "messages": j.Messages, "stream": false})
-	if err != nil {
-		return "", err
-	}
-	resp, err := r.PostChat(ctx, j, body)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	var reply struct {
-		Choices []struct {
-			Message Message
-			Finish  string `json:"finish_reason"`
-		}
-	}
-	if err = json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&reply); err != nil {
-		return "", err
-	}
-	if len(reply.Choices) == 0 {
-		return "", errors.New("no choices returned")
-	}
-	c := reply.Choices[0]
-	if c.Finish != "" && c.Finish != "stop" {
-		return "", fmt.Errorf("incomplete response (%s)", c.Finish)
-	}
-	if strings.TrimSpace(c.Message.Content) == "" {
-		return "", errors.New("empty response")
-	}
-	return c.Message.Content, nil
+	return r.complete(ctx, j)
 }
 
 func (r Runner) Batch(ctx context.Context, jobs []Job) []Result {

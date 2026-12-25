@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"opencode-go-runner/internal/recovery"
 	"opencode-go-runner/internal/workspace"
 	"strings"
 )
@@ -13,10 +14,12 @@ import (
 type toolCall = workspace.Call
 
 type agentReply struct {
-	Message json.RawMessage
-	Calls   []toolCall
-	Text    string
-	Tokens  int
+	Message        json.RawMessage
+	Calls          []toolCall
+	Text           string
+	Tokens         int
+	Truncated      bool
+	TruncatedTools bool
 }
 
 func (r Runner) agentTurn(ctx context.Context, j Job, hist []json.RawMessage, remaining int) (agentReply, error) {
@@ -75,19 +78,30 @@ func (r Runner) agentTurn(ctx context.Context, j Job, hist []json.RawMessage, re
 		return zero, err
 	}
 	if len(decoded.Choices) == 0 {
-		return zero, fmt.Errorf("no choices returned")
+		tokens := recovery.Usage(decoded.Usage.TotalTokens, len(body), len(data))
+		return agentReply{Tokens: tokens}, fmt.Errorf("no choices returned")
 	}
 
 	choice := decoded.Choices[0]
+	tokens := recovery.Usage(decoded.Usage.TotalTokens, len(body), len(choice.Message))
+	if choice.FinishReason == "length" {
+		text, tools := agentTurnLength(choice.Message)
+		return agentReply{
+			Truncated:      true,
+			TruncatedTools: tools,
+			Text:           text,
+			Tokens:         tokens,
+		}, nil
+	}
 	switch choice.FinishReason {
 	case "", "stop", "tool_calls":
 	default:
-		return zero, fmt.Errorf("incomplete response (%s)", choice.FinishReason)
+		return agentReply{Tokens: tokens}, fmt.Errorf("incomplete response (%s)", choice.FinishReason)
 	}
 
 	message := bytes.TrimSpace(choice.Message)
 	if len(message) == 0 || bytes.Equal(message, []byte("null")) {
-		return zero, fmt.Errorf("empty response message")
+		return agentReply{Tokens: tokens}, fmt.Errorf("empty response message")
 	}
 
 	var assistant struct {
@@ -96,55 +110,101 @@ func (r Runner) agentTurn(ctx context.Context, j Job, hist []json.RawMessage, re
 		ToolCalls []toolCall      `json:"tool_calls"`
 	}
 	if err := json.Unmarshal(message, &assistant); err != nil {
-		return zero, err
+		return agentReply{Tokens: tokens}, err
 	}
 	if assistant.Role != "assistant" {
-		return zero, fmt.Errorf("invalid assistant role %q", assistant.Role)
+		return agentReply{Tokens: tokens}, fmt.Errorf("invalid assistant role %q", assistant.Role)
 	}
 
 	text, err := agentTurnAssistantText(assistant.Content)
 	if err != nil {
-		return zero, err
+		return agentReply{Tokens: tokens}, err
 	}
 
 	calls := assistant.ToolCalls
 	seen := make(map[string]struct{}, len(calls))
 	for i := range calls {
 		if calls[i].ID == "" {
-			return zero, fmt.Errorf("tool call %d: missing id", i+1)
+			return agentReply{Tokens: tokens}, fmt.Errorf("tool call %d: missing id", i+1)
 		}
 		if _, ok := seen[calls[i].ID]; ok {
-			return zero, fmt.Errorf("duplicate tool call id %q", calls[i].ID)
+			return agentReply{Tokens: tokens}, fmt.Errorf("duplicate tool call id %q", calls[i].ID)
 		}
 		seen[calls[i].ID] = struct{}{}
 		if calls[i].Type != "" && calls[i].Type != "function" {
-			return zero, fmt.Errorf("tool call %d: unsupported type %q", i+1, calls[i].Type)
+			return agentReply{Tokens: tokens}, fmt.Errorf("tool call %d: unsupported type %q", i+1, calls[i].Type)
 		}
 		if strings.TrimSpace(calls[i].Function.Name) == "" {
-			return zero, fmt.Errorf("tool call %d: missing function name", i+1)
+			return agentReply{Tokens: tokens}, fmt.Errorf("tool call %d: missing function name", i+1)
 		}
 	}
 
 	if choice.FinishReason == "tool_calls" && len(calls) == 0 {
-		return zero, fmt.Errorf("finish reason tool_calls without tool calls")
+		return agentReply{Tokens: tokens}, fmt.Errorf("finish reason tool_calls without tool calls")
 	}
 	if strings.TrimSpace(text) == "" && len(calls) == 0 {
-		return zero, fmt.Errorf("empty response")
+		return agentReply{Tokens: tokens}, fmt.Errorf("empty response")
 	}
 
-	tokens := decoded.Usage.TotalTokens
-	if tokens <= 0 {
-		tokens = (len(body) + len(choice.Message) + 2) / 3
-		if tokens < 1 {
-			tokens = 1
-		}
-	}
 	return agentReply{
 		Message: append(json.RawMessage(nil), choice.Message...),
 		Calls:   calls,
 		Text:    text,
 		Tokens:  tokens,
 	}, nil
+}
+
+func agentTurnLength(raw json.RawMessage) (string, bool) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(bytes.TrimSpace(raw), &fields); err != nil {
+		return "", false
+	}
+	for _, key := range []string{"tool_calls", "toolCalls", "function_call", "functionCall"} {
+		if agentTurnHasValue(fields[key]) {
+			return "", true
+		}
+	}
+	content := fields["content"]
+	if agentTurnContentTool(content) {
+		return "", true
+	}
+	text, err := agentTurnAssistantText(content)
+	if err != nil {
+		return "", false
+	}
+	return text, false
+}
+
+func agentTurnContentTool(raw json.RawMessage) bool {
+	var parts []struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(raw, &parts); err != nil {
+		return false
+	}
+	for _, part := range parts {
+		t := strings.ToLower(part.Type)
+		if strings.Contains(t, "tool") || strings.Contains(t, "function") {
+			return true
+		}
+	}
+	return false
+}
+
+func agentTurnHasValue(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return false
+	}
+	if trimmed[0] == '[' {
+		var items []json.RawMessage
+		return json.Unmarshal(trimmed, &items) != nil || len(items) > 0
+	}
+	if trimmed[0] == '{' {
+		var fields map[string]json.RawMessage
+		return json.Unmarshal(trimmed, &fields) != nil || len(fields) > 0
+	}
+	return true
 }
 
 func agentTurnAssistantText(raw json.RawMessage) (string, error) {

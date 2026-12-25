@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"opencode-go-runner/internal/provider"
+	"opencode-go-runner/internal/recovery"
 	"opencode-go-runner/internal/workspace"
 	"os"
 	"strings"
@@ -143,15 +144,28 @@ func (r Runner) runAgent(ctx context.Context, j Job, o Options) (res Result) {
 		if err == nil && spent == 0 {
 			spent = 1
 		}
-		st.Tokens += spent
+		st.Tokens = recovery.Add(st.Tokens, spent)
 		if err != nil {
 			if cerr := ctx.Err(); cerr != nil {
 				return persistFail(cerr)
+			}
+			if errors.Is(err, provider.ErrContextLimit) && compactHistory(st, 1+len(j.Messages)) {
+				if err := saveState(statePath, st); err != nil {
+					return fail(fmt.Errorf("save checkpoint: %w", err))
+				}
+				continue
 			}
 			return persistFail(fmt.Errorf("model turn: %w", err))
 		}
 		if cerr := ctx.Err(); cerr != nil {
 			return persistFail(cerr)
+		}
+		if reply.Truncated {
+			recoverLength(st, reply)
+			if err := saveState(statePath, st); err != nil {
+				return fail(fmt.Errorf("save checkpoint: %w", err))
+			}
+			continue
 		}
 		if st.Tokens > o.Tokens {
 			return persistFail(errors.New("agent token limit reached"))
@@ -160,6 +174,7 @@ func (r Runner) runAgent(ctx context.Context, j Job, o Options) (res Result) {
 			return persistFail(errors.New("model returned empty assistant message"))
 		}
 		if len(reply.Calls) == 0 {
+			finishText(st, &reply)
 			text := strings.TrimSpace(reply.Text)
 			if text == "" {
 				return persistFail(errors.New("empty final summary"))
@@ -172,6 +187,7 @@ func (r Runner) runAgent(ctx context.Context, j Job, o Options) (res Result) {
 			res.Text = text
 			return res
 		}
+		st.Partial = ""
 		if len(reply.Calls) > 8 {
 			return persistFail(errors.New("more than 8 tool calls in one turn"))
 		}

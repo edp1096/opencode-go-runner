@@ -22,8 +22,8 @@ func run() error {
 	install := flag.Bool("install-skill", false, "initialize and register the local skill with Codex")
 	agentMode := flag.Bool("agent", false, "run opt-in agent jobs")
 	workspace := flag.String("workspace", ".", "workspace directory for agent jobs")
-	maxSteps := flag.Int("max-steps", 16, "maximum agent steps")
-	maxTokens := flag.Int("max-tokens", 120000, "maximum agent tokens")
+	maxSteps := flag.Int("max-steps", 16, "maximum agent steps (also bounds ordinary chat length recovery)")
+	maxTokens := flag.Int("max-tokens", 120000, "maximum agent tokens (also bounds ordinary chat length recovery)")
 	agentTimeout := flag.Duration("agent-timeout", 10*time.Minute, "agent timeout per job")
 	input := flag.String("input", "-", "UTF-8 JSON file or - for stdin")
 	providerFlag := flag.String("provider", "", "override default provider: opencode or commandcode")
@@ -111,7 +111,7 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	client := &http.Client{Timeout: cfg.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	r := provider.Runner{Dir: dir, Session: session, Profiles: cfg.Profiles, Client: client, Limits: cfg.Limits}
+	r := provider.Runner{Dir: dir, Session: session, Profiles: cfg.Profiles, Client: client, Limits: cfg.Limits, MaxSteps: *maxSteps, MaxTokens: *maxTokens}
 	if *agentMode {
 		results := (agent.Runner{Runner: r}).Batch(ctx, agents, agent.Options{Workspace: *workspace, Steps: *maxSteps, Tokens: *maxTokens, Timeout: *agentTimeout})
 		if err = json.NewEncoder(os.Stdout).Encode(results); err != nil {

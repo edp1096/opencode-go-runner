@@ -14,6 +14,7 @@ import (
 
 type State struct {
 	History     []json.RawMessage `json:"history"`
+	Partial     string            `json:"partial,omitempty"`
 	Steps       int               `json:"steps"`
 	Tokens      int               `json:"tokens"`
 	Done        bool              `json:"done"`
