@@ -50,6 +50,8 @@ Codex용 OpenCode Go 및 Command Code GOAT 병렬 API 호출기
 - 서비스 우선순위는 작업별 `provider` → `-provider` → `config.ini`의 `[api] provider` 순
 - `model` 생략 시 선택한 서비스의 기본 모델 사용
 - 출력은 입력 순서의 JSON 배열. 성공 시 `text`, 실패 시 `error`
+- `-jsonl`은 일반 호출과 에이전트 모드 모두에 적용. 한 줄마다 `id`, `state`, 종료 이벤트에만 `result`를 포함한 JSON 이벤트 출력. 상태는 `queued`, `running`, `model`, `tools`, `retrying`, `compacting`, `done`, `failed`, `canceled`
+- `-cancel-file <path>`는 150 ms마다 UTF-8 JSON 문자열 배열(예: `["translate","update-docs"]`)을 읽어 해당 작업 ID 취소
 
 ## 에이전트 도구
 
@@ -75,14 +77,20 @@ Codex용 OpenCode Go 및 Command Code GOAT 병렬 API 호출기
 | `-max-steps` | 16 | 작업당 누적 단계 (재개 포함) |
 | `-max-tokens` | 120,000 | 작업당 누적 토큰 (재개 포함) |
 | `-agent-timeout` | `10m` | 작업별 실행 시간 |
+| `-compact-bytes` | 262,144 | 에이전트 도구 결과 축소 기준. 0은 비활성화 |
 
 - 요청별 `max_tokens` 미지정. 서비스 기본값 적용. 응답 후 누적 예산 초과 시 작업 실패
+- 모델 재시도와 모든 도구 호출은 기존 누적 단계·토큰 예산을 공유
 - `finish_reason: length` 수신 시 텍스트 이어쓰기 자동 요청. 일반 호출도 복구 시 `-max-steps`, `-max-tokens` 적용
 - 에이전트는 잘린 도구 호출을 실행하지 않고 분할 요청. 컨텍스트 초과 시 이전 도구 결과 축소 후 재시도
+- `-compact-bytes`를 넘으면 최신 도구 호출 묶음을 보존하고 이전 결과를 절반 목표로 축소
 - 에이전트 재개 시 저장된 부분 응답과 누적 사용량 유지
+- 에이전트는 도구 호출별 저널을 저장. 변경 도구는 실행 전 미확정 호출로 기록하고 호출 후 결과와 파일 버전 저장
+- 결과가 불확실한 변경 호출은 재실행하지 않고 작업 중단. 이전 완료 결과와 충돌하면 거부
+- 도구 호출 ID와 완료 결과는 재개 또는 같은 작업 내에서만 재사용하며 새 실행에서는 재사용하지 않음
 - 체크포인트는 사용자 캐시에 평문 JSON으로 저장. 경로는 결과의 `log` 필드에 표시
 - 재개 시 같은 작업공간과 작업 정의를 유지하고 `"resume": true` 추가. 완료된 작업은 저장된 요약을 그대로 반환
-- 중단 시 파일 변경 유지. 재개 시 중단된 명령의 중복 실행 가능
+- 중단 시 파일 변경 유지
 
 ## TODO
 

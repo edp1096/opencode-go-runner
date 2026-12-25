@@ -10,7 +10,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
+
+type Pending struct {
+	Message  json.RawMessage   `json:"message"`
+	Results  []json.RawMessage `json:"results,omitempty"`
+	InFlight string            `json:"in_flight,omitempty"`
+}
 
 type State struct {
 	History     []json.RawMessage `json:"history"`
@@ -21,6 +28,7 @@ type State struct {
 	Summary     string            `json:"summary"`
 	Fingerprint string            `json:"fingerprint"`
 	Versions    map[string]string `json:"versions"`
+	Pending     *Pending          `json:"pending,omitempty"`
 }
 
 func checkpointPath(workspace, jobID string) (string, error) {
@@ -55,6 +63,94 @@ func validateState(state *State) error {
 		trimmed := bytes.TrimSpace(raw)
 		if len(trimmed) == 0 || !json.Valid(trimmed) {
 			return fmt.Errorf("invalid checkpoint: invalid history entry %d", i)
+		}
+	}
+	if err := validatePending(state.Pending, state.Done); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validatePending(p *Pending, done bool) error {
+	if p == nil {
+		return nil
+	}
+	if done {
+		return errors.New("invalid checkpoint: done state has pending work")
+	}
+	trimmed := bytes.TrimSpace(p.Message)
+	if len(trimmed) == 0 || !json.Valid(trimmed) {
+		return errors.New("invalid checkpoint: invalid pending message")
+	}
+
+	var message struct {
+		Role      string `json:"role"`
+		ToolCalls []struct {
+			ID       string `json:"id"`
+			Type     string `json:"type"`
+			Function struct {
+				Name string `json:"name"`
+			} `json:"function"`
+		} `json:"tool_calls"`
+	}
+	if err := json.Unmarshal(trimmed, &message); err != nil {
+		return fmt.Errorf("invalid checkpoint: invalid pending message: %w", err)
+	}
+	if message.Role != "assistant" {
+		return errors.New("invalid checkpoint: pending message role must be assistant")
+	}
+	if len(message.ToolCalls) < 1 || len(message.ToolCalls) > 8 {
+		return errors.New("invalid checkpoint: pending message must contain 1 to 8 tool calls")
+	}
+
+	ids := make([]string, len(message.ToolCalls))
+	seen := make(map[string]struct{}, len(message.ToolCalls))
+	for i, call := range message.ToolCalls {
+		if call.Type != "" && call.Type != "function" {
+			return fmt.Errorf("invalid checkpoint: pending tool call %d is not a function call", i)
+		}
+		if strings.TrimSpace(call.Function.Name) == "" {
+			return fmt.Errorf("invalid checkpoint: pending tool call %d has empty function name", i)
+		}
+		if strings.TrimSpace(call.ID) == "" {
+			return fmt.Errorf("invalid checkpoint: pending tool call %d has empty id", i)
+		}
+		if _, ok := seen[call.ID]; ok {
+			return fmt.Errorf("invalid checkpoint: duplicate pending tool call id %q", call.ID)
+		}
+		seen[call.ID] = struct{}{}
+		ids[i] = call.ID
+	}
+
+	if len(p.Results) > len(ids) {
+		return errors.New("invalid checkpoint: too many pending tool results")
+	}
+	for i, raw := range p.Results {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 || !json.Valid(trimmed) {
+			return fmt.Errorf("invalid checkpoint: invalid pending result %d", i)
+		}
+		var result struct {
+			Role       string `json:"role"`
+			ToolCallID string `json:"tool_call_id"`
+		}
+		if err := json.Unmarshal(trimmed, &result); err != nil {
+			return fmt.Errorf("invalid checkpoint: invalid pending result %d: %w", i, err)
+		}
+		if result.Role != "tool" {
+			return fmt.Errorf("invalid checkpoint: pending result %d role must be tool", i)
+		}
+		if result.ToolCallID != ids[i] {
+			return fmt.Errorf("invalid checkpoint: pending result %d does not match tool call id", i)
+		}
+	}
+
+	if p.InFlight != "" {
+		if len(p.Results) >= len(ids) {
+			return errors.New("invalid checkpoint: pending in-flight call has no next tool call")
+		}
+		if p.InFlight != ids[len(p.Results)] {
+			return errors.New("invalid checkpoint: pending in-flight call does not match next tool call id")
 		}
 	}
 	return nil

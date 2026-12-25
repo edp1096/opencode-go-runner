@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"opencode-go-runner/internal/config"
+	"opencode-go-runner/internal/progress"
 	"opencode-go-runner/internal/slots"
 )
 
@@ -41,6 +42,7 @@ type Runner struct {
 	Limits       slots.Limits
 	MaxSteps     int
 	MaxTokens    int
+	Progress     *progress.Run
 }
 
 func (r Runner) PostChat(ctx context.Context, j Job, body []byte) (*http.Response, error) {
@@ -90,6 +92,11 @@ func (r Runner) call(ctx context.Context, j Job) (string, error) {
 
 func (r Runner) Batch(ctx context.Context, jobs []Job) []Result {
 	out := make([]Result, len(jobs))
+	if r.Progress != nil {
+		for _, j := range jobs {
+			r.Progress.Emit(j.ID, "queued")
+		}
+	}
 	indexes := make(chan int, len(jobs))
 	for i := range jobs {
 		indexes <- i
@@ -101,13 +108,26 @@ func (r Runner) Batch(ctx context.Context, jobs []Job) []Result {
 			for i := range indexes {
 				j := jobs[i]
 				v := Result{ID: j.ID, Provider: j.Provider, Model: j.Model}
-				answer, err := r.call(ctx, j)
+				jobCtx := ctx
+				if r.Progress != nil {
+					jobCtx = r.Progress.Context(j.ID)
+					r.Progress.Emit(j.ID, "running")
+				}
+				answer, err := r.call(jobCtx, j)
+				state := "done"
 				if err != nil {
 					v.Error = err.Error()
+					state = "failed"
+					if errors.Is(err, context.Canceled) || jobCtx.Err() == context.Canceled {
+						state = "canceled"
+					}
 				} else {
 					v.Text = answer
 				}
 				out[i] = v
+				if r.Progress != nil {
+					r.Progress.Finish(j.ID, state, v)
+				}
 			}
 		})
 	}

@@ -2,14 +2,15 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"strings"
+
+	"opencode-go-runner/internal/checkpoint"
 	"opencode-go-runner/internal/provider"
 	"opencode-go-runner/internal/recovery"
 	"opencode-go-runner/internal/workspace"
-	"os"
-	"strings"
 )
 
 func (r Runner) runAgent(ctx context.Context, j Job, o Options) (res Result) {
@@ -24,38 +25,7 @@ func (r Runner) runAgent(ctx context.Context, j Job, o Options) (res Result) {
 			res.Log = statePath
 		}
 	}()
-	cut := func(s string, n int) string {
-		if n <= 0 {
-			return ""
-		}
-		r := []rune(s)
-		if len(r) <= n {
-			return s
-		}
-		if n == 1 {
-			return string(r[:1])
-		}
-		return string(r[:n-1]) + "…"
-	}
-	clip := func(s string, n int) string {
-		if n <= 0 {
-			return ""
-		}
-		if len(s) <= n {
-			return s
-		}
-		return strings.ToValidUTF8(s[:n], "")
-	}
-	safe := func(err error) string {
-		msg := "agent failed"
-		if err != nil {
-			if s := strings.TrimSpace(err.Error()); s != "" {
-				msg = s
-			}
-		}
-		return cut(msg, 1024)
-	}
-	fail := func(err error) Result { res.Error = safe(err); res.Text = ""; return res }
+	fail := func(err error) Result { res.Error = safeToolError(err); res.Text = ""; return res }
 	if strings.TrimSpace(o.Workspace) == "" {
 		return fail(errors.New("missing agent workspace"))
 	}
@@ -134,8 +104,20 @@ func (r Runner) runAgent(ctx context.Context, j Job, o Options) (res Result) {
 		if st.Tokens >= o.Tokens {
 			return persistFail(errors.New("agent token limit reached"))
 		}
+		if st.Pending != nil {
+			if err := r.drainPending(ctx, j.ID, statePath, st, env); err != nil {
+				return fail(err)
+			}
+		}
+		if compactBefore(st, 1+len(j.Messages), o.CompactBytes) {
+			r.Progress.Emit(j.ID, "compacting")
+			if err := saveState(statePath, st); err != nil {
+				return fail(fmt.Errorf("save checkpoint: %w", err))
+			}
+		}
 		remaining := o.Tokens - st.Tokens
 		st.Steps++
+		r.Progress.Emit(j.ID, "model")
 		reply, err := r.agentTurn(ctx, j, st.History, remaining)
 		spent := reply.Tokens
 		if spent < 0 {
@@ -150,6 +132,7 @@ func (r Runner) runAgent(ctx context.Context, j Job, o Options) (res Result) {
 				return persistFail(cerr)
 			}
 			if errors.Is(err, provider.ErrContextLimit) && compactHistory(st, 1+len(j.Messages)) {
+				r.Progress.Emit(j.ID, "compacting")
 				if err := saveState(statePath, st); err != nil {
 					return fail(fmt.Errorf("save checkpoint: %w", err))
 				}
@@ -161,6 +144,7 @@ func (r Runner) runAgent(ctx context.Context, j Job, o Options) (res Result) {
 			return persistFail(cerr)
 		}
 		if reply.Truncated {
+			r.Progress.Emit(j.ID, "retrying")
 			recoverLength(st, reply)
 			if err := saveState(statePath, st); err != nil {
 				return fail(fmt.Errorf("save checkpoint: %w", err))
@@ -207,32 +191,7 @@ func (r Runner) runAgent(ctx context.Context, j Job, o Options) (res Result) {
 		if st.Tokens >= o.Tokens {
 			return persistFail(errors.New("agent token limit reached"))
 		}
-		batch := make([]json.RawMessage, 0, len(reply.Calls)+1)
-		batch = append(batch, reply.Message)
-		for _, call := range reply.Calls {
-			if err := ctx.Err(); err != nil {
-				return persistFail(err)
-			}
-			out, toolErr := env.Execute(ctx, call)
-			if err := ctx.Err(); err != nil {
-				return persistFail(err)
-			}
-			if toolErr != nil {
-				msg := "error: " + safe(toolErr)
-				if out != "" {
-					out = clip(out, 16*1024-len(msg)-1) + "\n" + msg
-				} else {
-					out = clip(msg, 16*1024)
-				}
-			} else if out == "" && call.Function.Name != "read_file" {
-				out = "OK"
-			}
-			batch = append(batch, toolMessage(call.ID, out))
-		}
-		if err := ctx.Err(); err != nil {
-			return persistFail(err)
-		}
-		st.History = append(st.History, batch...)
+		st.Pending = &checkpoint.Pending{Message: reply.Message}
 		if err := saveState(statePath, st); err != nil {
 			return fail(fmt.Errorf("save checkpoint: %w", err))
 		}

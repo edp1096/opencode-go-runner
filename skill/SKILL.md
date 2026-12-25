@@ -107,3 +107,5 @@ The model may use only these tools: `read_file`, `write_file`, `edit_file`, `sea
 - Run only targeted commands and keep their normal output concise. Read and command results are bounded, but large outputs still consume context and checkpoint space.
 - Reuse a matching `resume: true` job to avoid repeating discovery, and omit resume for new jobs.
 - Keep step and token limits tight enough to force concise progress; the final plain-text response ends the loop without another tool call.
+
+`-jsonl` writes one stdout JSON line per event with `id`, `state`, and a nested `result` for `done`, `failed`, or `canceled`. `-cancel-file <file>` polls a UTF8 JSON array of job IDs. `-compact-bytes` sets agent proactive reduction above 262144 history bytes by default; 0 disables. If a mutating tool call has an uncertain outcome, resume is blocked; inspect the workspace before starting a new job.

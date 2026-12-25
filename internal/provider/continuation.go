@@ -21,6 +21,9 @@ func (r Runner) complete(ctx context.Context, j Job) (string, error) {
 			return "", errors.New("continuation budget exhausted")
 		}
 		if step > 1 {
+			r.Progress.Emit(j.ID, "retrying")
+		}
+		if step > 1 {
 			base := j.Messages[:len(j.Messages):len(j.Messages)]
 			if carry != "" {
 				messages = append(base, Message{Role: "assistant", Content: carry}, Message{Role: "user", Content: recovery.ContinuePrompt})
@@ -32,6 +35,7 @@ func (r Runner) complete(ctx context.Context, j Job) (string, error) {
 		if err != nil {
 			return "", errors.New("invalid request")
 		}
+		r.Progress.Emit(j.ID, "model")
 		resp, err := r.PostChat(ctx, j, body)
 		if err != nil {
 			if errors.Is(err, ErrContextLimit) && utf8.RuneCountInString(carry) > 1 {

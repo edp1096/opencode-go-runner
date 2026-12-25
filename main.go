@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -14,6 +15,7 @@ import (
 
 	"opencode-go-runner/internal/agent"
 	"opencode-go-runner/internal/config"
+	"opencode-go-runner/internal/progress"
 	"opencode-go-runner/internal/provider"
 )
 
@@ -29,6 +31,9 @@ func run() error {
 	providerFlag := flag.String("provider", "", "override default provider: opencode or commandcode")
 	models := flag.Bool("models", false, "list compatible chat models without an API key")
 	check := flag.Bool("check", false, "show local configuration without calling API")
+	jsonl := flag.Bool("jsonl", false, "emit progress events as JSONL")
+	cancelFile := flag.String("cancel-file", "", "path to a cancellation marker file")
+	compactBytes := flag.Int("compact-bytes", 262144, "compact older agent tool results above this size (0 disables)")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		return errors.New("unexpected arguments")
@@ -38,6 +43,9 @@ func run() error {
 	}
 	if *maxSteps <= 0 || *maxTokens <= 0 || *agentTimeout <= 0 {
 		return errors.New("agent limits must be positive")
+	}
+	if *compactBytes < 0 {
+		return errors.New("compact-bytes must not be negative")
 	}
 	if *models && *providerFlag != "" {
 		return provider.ShowModels(*providerFlag)
@@ -100,10 +108,17 @@ func run() error {
 	}
 	var jobs []provider.Job
 	var agents []agent.Job
+	var ids []string
 	if *agentMode {
 		agents, err = agent.ReadJobs(in, cfg)
+		for _, job := range agents {
+			ids = append(ids, job.ID)
+		}
 	} else {
 		jobs, err = provider.ReadJobs(in, cfg)
+		for _, job := range jobs {
+			ids = append(ids, job.ID)
+		}
 	}
 	if err != nil {
 		return err
@@ -111,10 +126,24 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	client := &http.Client{Timeout: cfg.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	r := provider.Runner{Dir: dir, Session: session, Profiles: cfg.Profiles, Client: client, Limits: cfg.Limits, MaxSteps: *maxSteps, MaxTokens: *maxTokens}
+	var w io.Writer
+	if *jsonl {
+		w = os.Stdout
+	}
+	pr, err := progress.New(ctx, w, ids, *cancelFile)
+	if err != nil {
+		return err
+	}
+	defer pr.Close()
+	r := provider.Runner{Dir: dir, Session: session, Profiles: cfg.Profiles, Client: client, Limits: cfg.Limits, MaxSteps: *maxSteps, MaxTokens: *maxTokens, Progress: pr}
 	if *agentMode {
-		results := (agent.Runner{Runner: r}).Batch(ctx, agents, agent.Options{Workspace: *workspace, Steps: *maxSteps, Tokens: *maxTokens, Timeout: *agentTimeout})
-		if err = json.NewEncoder(os.Stdout).Encode(results); err != nil {
+		results := (agent.Runner{Runner: r}).Batch(ctx, agents, agent.Options{Workspace: *workspace, Steps: *maxSteps, Tokens: *maxTokens, Timeout: *agentTimeout, CompactBytes: *compactBytes})
+		if !*jsonl {
+			if err = json.NewEncoder(os.Stdout).Encode(results); err != nil {
+				return err
+			}
+		}
+		if err = pr.Err(); err != nil {
 			return err
 		}
 		for _, v := range results {
@@ -125,7 +154,12 @@ func run() error {
 		return nil
 	}
 	results := r.Batch(ctx, jobs)
-	if err = json.NewEncoder(os.Stdout).Encode(results); err != nil {
+	if !*jsonl {
+		if err = json.NewEncoder(os.Stdout).Encode(results); err != nil {
+			return err
+		}
+	}
+	if err = pr.Err(); err != nil {
 		return err
 	}
 	for _, v := range results {
