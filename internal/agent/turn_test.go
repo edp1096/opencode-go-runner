@@ -61,6 +61,20 @@ func checkAgentTurnHeaders(t *testing.T, req *http.Request, providerName, sessio
 	}
 }
 
+func checkAgentTurnNoTokenLimitFields(t *testing.T, body []byte) {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		t.Errorf("decode request fields: %v", err)
+		return
+	}
+	for _, name := range []string{"max_tokens", "max_completion_tokens"} {
+		if _, ok := fields[name]; ok {
+			t.Errorf("request contains %s, want absent", name)
+		}
+	}
+}
+
 func TestAgentTurnPreservesRawMessageUsageAndHeaders(t *testing.T) {
 	j := agentTurnTestJob()
 	hist := []json.RawMessage{
@@ -82,6 +96,7 @@ func TestAgentTurnPreservesRawMessageUsageAndHeaders(t *testing.T) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		checkAgentTurnNoTokenLimitFields(t, body)
 		var wire struct {
 			Model    string            `json:"model"`
 			Messages []json.RawMessage `json:"messages"`
@@ -150,6 +165,7 @@ func TestAgentTurnToolResponseRoundTrip(t *testing.T) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		checkAgentTurnNoTokenLimitFields(t, body)
 		var wire struct {
 			Model    string            `json:"model"`
 			Messages []json.RawMessage `json:"messages"`

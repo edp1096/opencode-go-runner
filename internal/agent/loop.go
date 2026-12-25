@@ -106,11 +106,11 @@ func (r Runner) runAgent(ctx context.Context, j Job, o Options) (res Result) {
 		return fail(primary)
 	}
 	if st.Done {
-		summary := cut(strings.TrimSpace(st.Summary), 1500)
-		if summary == "" {
+		text := strings.TrimSpace(st.Summary)
+		if text == "" {
 			return persistFail(errors.New("completed agent has empty summary"))
 		}
-		res.Text = summary
+		res.Text = text
 		return res
 	}
 	if st.Versions == nil {
@@ -164,13 +164,12 @@ func (r Runner) runAgent(ctx context.Context, j Job, o Options) (res Result) {
 			if text == "" {
 				return persistFail(errors.New("empty final summary"))
 			}
-			summary := cut(text, 1500)
 			st.History = append(st.History, reply.Message)
-			st.Summary, st.Done = summary, true
+			st.Summary, st.Done = text, true
 			if err := saveState(statePath, st); err != nil {
 				return fail(fmt.Errorf("save checkpoint: %w", err))
 			}
-			res.Text = summary
+			res.Text = text
 			return res
 		}
 		if len(reply.Calls) > 8 {

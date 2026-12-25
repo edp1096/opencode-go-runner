@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -76,10 +77,11 @@ func TestRunAgentExtraTokenBudgetStops(t *testing.T) {
 func TestRunAgentExtraCompletedResumeSkipsModel(t *testing.T) {
 	isolateAgentCache(t)
 
+	completedText := strings.Repeat("한국어", 501)
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
-		writeAgentReply(w, "completed", "", "", "finished")
+		writeAgentReply(w, "completed", "", "", completedText)
 	}))
 	defer srv.Close()
 
@@ -98,6 +100,9 @@ func TestRunAgentExtraCompletedResumeSkipsModel(t *testing.T) {
 	if first.Error != "" {
 		t.Fatalf("initial run failed: %s", first.Error)
 	}
+	if first.Text != completedText {
+		t.Fatal("final text was truncated or altered")
+	}
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("initial model calls = %d, want 1", got)
 	}
@@ -112,6 +117,9 @@ func TestRunAgentExtraCompletedResumeSkipsModel(t *testing.T) {
 	if state == nil || !state.Done {
 		t.Fatalf("completed state not persisted: %#v", state)
 	}
+	if first.Text != state.Summary {
+		t.Fatalf("persisted summary = %q, want first text %q", state.Summary, first.Text)
+	}
 
 	before := calls.Load()
 	resumed := r.runAgent(context.Background(), resumeJob, opts)
@@ -123,6 +131,9 @@ func TestRunAgentExtraCompletedResumeSkipsModel(t *testing.T) {
 	}
 	if resumed.Log != checkpoint {
 		t.Fatalf("resume log = %q, want checkpoint path %q", resumed.Log, checkpoint)
+	}
+	if resumed.Text != first.Text {
+		t.Fatalf("resumed text = %q, want first text %q", resumed.Text, first.Text)
 	}
 	if resumed.Steps != state.Steps || resumed.Tokens != state.Tokens {
 		t.Fatalf("resume usage = (%d,%d), want (%d,%d)",

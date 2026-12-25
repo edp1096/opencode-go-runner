@@ -29,17 +29,15 @@ func (r Runner) agentTurn(ctx context.Context, j Job, hist []json.RawMessage, re
 	}
 
 	reqBody := struct {
-		Model     string            `json:"model"`
-		Messages  []json.RawMessage `json:"messages"`
-		Stream    bool              `json:"stream"`
-		Tools     []any             `json:"tools,omitempty"`
-		MaxTokens int               `json:"max_tokens"`
+		Model    string            `json:"model"`
+		Messages []json.RawMessage `json:"messages"`
+		Stream   bool              `json:"stream"`
+		Tools    []any             `json:"tools,omitempty"`
 	}{
-		Model:     j.Model,
-		Messages:  hist,
-		Stream:    false,
-		Tools:     agentTools(j),
-		MaxTokens: min(remaining, 8192),
+		Model:    j.Model,
+		Messages: hist,
+		Stream:   false,
+		Tools:    agentTools(j),
 	}
 	body, err := json.Marshal(reqBody)
 	if err != nil {
